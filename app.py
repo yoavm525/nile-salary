@@ -1,7 +1,14 @@
 """Nile Salary: split the accountant's combined payslip PDF into one file
-per worker, saved next to the original and named YYYY_MM_First_Last.pdf.
+per worker, saved next to the original and named YYYY_MM_First_Last.pdf,
+and check the slips' net pay against EZShift's salary reports.
 
-Open a PDF with the button, or drop the PDF onto the program's icon.
+Tab "Split payslips": open the combined PDF (or drop it onto the program's
+icon), optionally add correction PDFs from the accountant (a correction
+becomes the only slip used for that worker), then split.
+
+Tab "Compare with EZShift": load one or more EZShift salary reports (xlsx);
+each worker's "נטו לתשלום" is compared with the report's "ברוטו מחושב".
+Workers in no loaded report stay grey; more reports add to the list.
 """
 from __future__ import annotations
 
@@ -11,45 +18,88 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import ezshift
 import splitter
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
+TITLE = "Nile Salary"
+
+
+def money(v: float | None) -> str:
+    return "" if v is None else f"{v:,.2f}"
 
 
 class App(tk.Tk):
     def __init__(self, start_file: str | None = None):
         super().__init__()
-        self.title(f"Nile Salary {VERSION}")
-        self.geometry("760x620")
-        self.minsize(560, 400)
+        self.title(f"{TITLE} {VERSION}")
+        self.geometry("900x660")
+        self.minsize(640, 420)
         self.pdf: Path | None = None
-        self.slips: list[splitter.Slip] = []
+        self.main_slips: list[splitter.Slip] = []
+        self.corrections: list[splitter.Slip] = []
+        self.correction_files: list[Path] = []
+        self.slips: list[splitter.Slip] = []      # master with corrections
         self.names: list[str] = []
+        self.custom_names: dict[str, str] = {}    # slip key -> typed name
+        self.comparison = ezshift.Comparison()
 
-        top = ttk.Frame(self, padding=10)
+        tabs = ttk.Notebook(self)
+        tabs.pack(fill="both", expand=True, padx=6, pady=6)
+        self.split_tab = ttk.Frame(tabs)
+        self.compare_tab = ttk.Frame(tabs)
+        tabs.add(self.split_tab, text="Split payslips")
+        tabs.add(self.compare_tab, text="Compare with EZShift")
+        self._build_split_tab(self.split_tab)
+        self._build_compare_tab(self.compare_tab)
+
+        if start_file:
+            self.after(100, lambda: self.load(Path(start_file)))
+
+    # ---- layout ----------------------------------------------------------
+    @staticmethod
+    def _table(parent, columns):
+        """columns: (id, heading, width, anchor, stretch)"""
+        frame = ttk.Frame(parent, padding=(10, 0))
+        frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings")
+        for cid, head, width, anchor, stretch in columns:
+            table.heading(cid, text=head)
+            table.column(cid, width=width, anchor=anchor, stretch=stretch)
+        bar = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=bar.set)
+        table.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        return table
+
+    def _build_split_tab(self, tab):
+        top = ttk.Frame(tab, padding=(10, 10, 10, 4))
         top.pack(fill="x")
         ttk.Button(top, text="Open payslips PDF…", command=self.choose).pack(side="left")
         self.file_label = ttk.Label(top, text="No file chosen yet", foreground="#555")
         self.file_label.pack(side="left", padx=10)
 
-        mid = ttk.Frame(self, padding=(10, 0))
-        mid.pack(fill="both", expand=True)
-        cols = ("pages", "name", "file")
-        self.table = ttk.Treeview(mid, columns=cols, show="headings")
-        self.table.heading("pages", text="Page")
-        self.table.heading("name", text="Worker")
-        self.table.heading("file", text="File name (double-click to change)")
-        self.table.column("pages", width=60, anchor="center", stretch=False)
-        self.table.column("name", width=220, anchor="e")
-        self.table.column("file", width=420, anchor="w")
+        fix = ttk.Frame(tab, padding=(10, 0, 10, 8))
+        fix.pack(fill="x")
+        self.fix_btn = ttk.Button(fix, text="Add correction PDF…",
+                                  command=self.add_corrections, state="disabled")
+        self.fix_btn.pack(side="left")
+        self.clear_fix_btn = ttk.Button(fix, text="Remove corrections",
+                                        command=self.clear_corrections, state="disabled")
+        self.clear_fix_btn.pack(side="left", padx=6)
+        self.fix_label = ttk.Label(fix, text="No corrections", foreground="#555")
+        self.fix_label.pack(side="left", padx=4)
+
+        self.table = self._table(tab, [
+            ("pages", "Page", 60, "center", False),
+            ("name", "Worker", 200, "e", True),
+            ("source", "From", 170, "w", False),
+            ("file", "File name (double-click to change)", 380, "w", True)])
         self.table.tag_configure("missing", background="#ffe0e0")
-        bar = ttk.Scrollbar(mid, orient="vertical", command=self.table.yview)
-        self.table.configure(yscrollcommand=bar.set)
-        self.table.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
+        self.table.tag_configure("corrected", background="#dfeeff")
         self.table.bind("<Double-1>", self.rename)
 
-        bottom = ttk.Frame(self, padding=10)
+        bottom = ttk.Frame(tab, padding=10)
         bottom.pack(fill="x")
         self.open_btn = ttk.Button(bottom, text="Open folder", command=self.open_folder,
                                    state="disabled")
@@ -64,10 +114,38 @@ class App(tk.Tk):
         self.status = ttk.Label(bottom, text="")
         self.status.pack(side="left", fill="x", expand=True)
 
-        if start_file:
-            self.after(100, lambda: self.load(Path(start_file)))
+    def _build_compare_tab(self, tab):
+        top = ttk.Frame(tab, padding=(10, 10, 10, 8))
+        top.pack(fill="x")
+        ttk.Button(top, text="Load EZShift report…", command=self.load_reports
+                   ).pack(side="left")
+        self.clear_rep_btn = ttk.Button(top, text="Remove reports",
+                                        command=self.clear_reports, state="disabled")
+        self.clear_rep_btn.pack(side="left", padx=6)
+        self.rep_label = ttk.Label(top, text="No reports loaded", foreground="#555")
+        self.rep_label.pack(side="left", padx=4)
 
-    # ---- actions -------------------------------------------------------
+        self.ctable = self._table(tab, [
+            ("name", "Worker", 190, "e", True),
+            ("id", "ID", 90, "center", False),
+            ("net", "נטו לתשלום (slip)", 120, "e", False),
+            ("gross", "ברוטו מחושב (EZShift)", 140, "e", False),
+            ("diff", "Difference", 90, "e", False),
+            ("note", "", 230, "w", True)])
+        self.ctable.tag_configure("grey", foreground="#a0a0a0")
+        self.ctable.tag_configure("same", background="#e3f6e3")
+        self.ctable.tag_configure("rounding", background="#fff6cc")
+        self.ctable.tag_configure("differs", background="#ffd6d6")
+        self.ctable.tag_configure("no_slip", background="#ffe4c4")
+        self.ctable.tag_configure("missing", background="#ffe4c4")
+
+        bottom = ttk.Frame(tab, padding=10)
+        bottom.pack(fill="x")
+        self.cstatus = ttk.Label(bottom, text="Open the payslips PDF on the first tab, "
+                                 "then load EZShift reports here.")
+        self.cstatus.pack(side="left", fill="x", expand=True)
+
+    # ---- split tab -------------------------------------------------------
     def choose(self):
         start = self.pdf.parent if self.pdf else Path.home() / "Documents"
         path = filedialog.askopenfilename(
@@ -80,25 +158,94 @@ class App(tk.Tk):
         try:
             slips = splitter.read_slips(path)
         except Exception as e:  # unreadable / not a PDF
-            messagebox.showerror("Nile Salary", f"Could not read this file:\n{e}")
+            messagebox.showerror(TITLE, f"Could not read this file:\n{e}")
             return
-        self.pdf, self.slips = path, slips
-        self.names = splitter.plan_names(slips)
+        had_fixes = bool(self.corrections)
+        self.pdf, self.main_slips = path, slips
+        self.corrections, self.correction_files = [], []
+        self.custom_names = {}
         self.file_label.config(text=str(path), foreground="black")
-        self.fill_table()
         self.split_btn.config(state="normal" if slips else "disabled")
         self.open_btn.config(state="normal")
+        self.fix_btn.config(state="normal")
+        self.recompute()
+        if had_fixes:
+            messagebox.showinfo(TITLE, "A new payslips file was opened, so the "
+                                "corrections were removed. Add them again if needed.")
 
-    def fill_table(self):
+    def add_corrections(self):
+        paths = filedialog.askopenfilenames(
+            title="Choose correction PDFs from the accountant",
+            initialdir=self.pdf.parent if self.pdf else Path.home(),
+            filetypes=[("PDF files", "*.pdf *.PDF")])
+        problems = []
+        for p in map(Path, paths):
+            if self.pdf and p.resolve() == self.pdf.resolve():
+                problems.append(f"{p.name}: this is the main payslips file")
+                continue
+            try:
+                fixes = splitter.read_slips(p, correction=True)
+            except Exception as e:
+                problems.append(f"{p.name}: could not read it ({e})")
+                continue
+            if not any(f.found for f in fixes):
+                problems.append(f"{p.name}: no payslip with a name found")
+                continue
+            if p in self.correction_files:   # same file again: replace
+                self.corrections = [c for c in self.corrections if c.source != p]
+                self.correction_files.remove(p)
+            self.corrections += [f for f in fixes if f.found]
+            self.correction_files.append(p)
+            month = self._main_month()
+            other = {(f.month, f.year) for f in fixes if f.month} - {month}
+            if month[0] and other:
+                problems.append(f"{p.name}: is for {self._fmt_month(*sorted(other)[0])}, "
+                                f"the main file is {self._fmt_month(*month)}")
+        if paths:
+            self.recompute()
+        if problems:
+            messagebox.showwarning(TITLE, "\n".join(problems))
+
+    def clear_corrections(self):
+        self.corrections, self.correction_files = [], []
+        self.recompute()
+
+    def recompute(self):
+        """Apply corrections, name files, refresh both tabs."""
+        self.slips, extra = splitter.apply_corrections(self.main_slips, self.corrections)
+        names = splitter.plan_names(self.slips)
+        self.names = [self.custom_names.get(s.key(), n) for s, n in zip(self.slips, names)]
+        self.fill_table(len(extra))
+        n = len(self.correction_files)
+        self.fix_label.config(
+            text=("No corrections" if not n else
+                  f"{n} correction file{'s' if n > 1 else ''}: "
+                  + ", ".join(p.name for p in self.correction_files)),
+            foreground="#555" if not n else "black")
+        self.clear_fix_btn.config(state="normal" if n else "disabled")
+        self.fill_compare()
+
+    def fill_table(self, extra: int = 0):
         self.table.delete(*self.table.get_children())
-        missing = 0
+        missing = replaced = 0
         for i, (slip, name) in enumerate(zip(self.slips, self.names)):
             pages = ", ".join(str(p + 1) for p in slip.pages)
             who = f"{slip.first} {slip.last}".strip() or "name not found"
-            tags = () if slip.found else ("missing",)
-            missing += not slip.found
-            self.table.insert("", "end", iid=str(i), values=(pages, who, name), tags=tags)
-        text = f"{len(self.slips)} payslips found"
+            if slip.correction:
+                source, tags = f"correction: {slip.source.name}", ("corrected",)
+                replaced += 1
+            else:
+                source, tags = "main file", ()
+            if not slip.found:
+                tags = ("missing",)
+                missing += 1
+            self.table.insert("", "end", iid=str(i),
+                              values=(pages, who, source, name), tags=tags)
+        text = f"{len(self.slips)} payslips"
+        if replaced:
+            text += f" — {replaced - extra} replaced by a correction (blue)"
+            if extra:
+                text += f", {extra} added (not in the main file)"
         if missing:
             text += f" — {missing} without a name (red): double-click to name them"
         self.status.config(text=text)
@@ -109,11 +256,12 @@ class App(tk.Tk):
             return
         i = int(row)
         new = simpledialog.askstring(
-            "Nile Salary", "File name:", initialvalue=self.names[i][:-4], parent=self)
+            TITLE, "File name:", initialvalue=self.names[i][:-4], parent=self)
         if new:
             new = splitter.clean_name(new)
             if new:
                 self.names[i] = new + ".pdf"
+                self.custom_names[self.slips[i].key()] = self.names[i]
                 self.table.set(row, "file", self.names[i])
 
     def split(self):
@@ -121,7 +269,7 @@ class App(tk.Tk):
             return
         lower = [n.lower() for n in self.names]
         if len(set(lower)) != len(lower):
-            messagebox.showerror("Nile Salary", "Two payslips have the same file name. "
+            messagebox.showerror(TITLE, "Two payslips have the same file name. "
                                  "Double-click one of them to change it.")
             return
         folder = self.pdf.parent
@@ -129,7 +277,7 @@ class App(tk.Tk):
         files = splitter.output_names(self.slips, self.names, png)
         existing = [n for n in files if (folder / n).exists()]
         if existing and not messagebox.askyesno(
-                "Nile Salary",
+                TITLE,
                 f"{len(existing)} of these files are already in\n{folder}\n\n"
                 "Replace them?"):
             return
@@ -137,17 +285,100 @@ class App(tk.Tk):
         try:
             written = splitter.split(self.pdf, self.slips, self.names, png=png)
         except Exception as e:
-            messagebox.showerror("Nile Salary", f"Splitting failed:\n{e}")
+            messagebox.showerror(TITLE, f"Splitting failed:\n{e}")
             return
         what = f"{len(self.slips)} payslips"
         if png:
             what += f" (PDF + PNG, {len(written)} files)"
         self.status.config(text=f"Done: {what} saved")
-        messagebox.showinfo("Nile Salary", f"Saved {what} in\n{folder}")
+        messagebox.showinfo(TITLE, f"Saved {what} in\n{folder}")
 
     def open_folder(self):
         if self.pdf:
             os.startfile(self.pdf.parent)
+
+    # ---- compare tab -----------------------------------------------------
+    def _main_month(self) -> tuple[str, str]:
+        months = [(s.month, s.year) for s in self.main_slips if s.month]
+        return max(set(months), key=months.count) if months else ("", "")
+
+    @staticmethod
+    def _fmt_month(month: str, year: str) -> str:
+        return f"{month}/{year}" if month else "an unknown month"
+
+    def load_reports(self):
+        paths = filedialog.askopenfilenames(
+            title="Choose EZShift salary reports",
+            initialdir=Path.home() / "Downloads",
+            filetypes=[("Excel files", "*.xlsx")])
+        problems = []
+        month = self._main_month()
+        for p in map(Path, paths):
+            try:
+                report = ezshift.read_report(p)
+            except Exception as e:
+                problems.append(f"{p.name}: {e}")
+                continue
+            dup = self.comparison.add(report)
+            if dup:
+                problems.append(f"{p.name}: same figures as {dup.name}, "
+                                "already loaded - not added again")
+                continue
+            if month[0] and report.month and (report.month, report.year) != month:
+                problems.append(f"{p.name}: is for "
+                                f"{self._fmt_month(report.month, report.year)}, "
+                                f"the payslips are for {self._fmt_month(*month)}")
+        if paths:
+            self.fill_compare()
+        if problems:
+            messagebox.showwarning(TITLE, "\n".join(problems))
+
+    def clear_reports(self):
+        self.comparison = ezshift.Comparison()
+        self.fill_compare()
+
+    def fill_compare(self):
+        self.ctable.delete(*self.ctable.get_children())
+        n = len(self.comparison.reports)
+        self.rep_label.config(
+            text=("No reports loaded" if not n else
+                  f"{n} report{'s' if n > 1 else ''}: "
+                  + ", ".join(p.name for p in self.comparison.reports)),
+            foreground="#555" if not n else "black")
+        self.clear_rep_btn.config(state="normal" if n else "disabled")
+        if not self.slips and not n:
+            return
+        counts: dict[str, int] = {}
+        for i, line in enumerate(self.comparison.lines(self.slips)):
+            state = line.state
+            counts[state] = counts.get(state, 0) + 1
+            diff = "" if line.diff is None else f"{line.diff:+,.2f}"
+            note = {"grey": "not in any loaded report",
+                    "same": "same",
+                    "rounding": "rounding (less than 1 shekel)",
+                    "differs": "DIFFERENT",
+                    "no_slip": "in the report, but no payslip",
+                    "missing": "a figure is missing"}[state]
+            if len(line.reports) > 1:
+                note += f" — from {len(line.reports)} reports added up"
+            self.ctable.insert("", "end", iid=str(i), tags=(state,), values=(
+                line.name, line.id_number, money(line.net), money(line.gross),
+                diff, note))
+        if not n:
+            self.cstatus.config(text=f"{len(self.slips)} payslips. Load an EZShift "
+                                "report to compare.")
+            return
+        checked = sum(v for k, v in counts.items() if k != "grey")
+        parts = [f"{checked} checked"]
+        for key, label in (("differs", "different (red)"),
+                           ("rounding", "rounding (yellow)"),
+                           ("same", "same (green)"),
+                           ("no_slip", "without a payslip (orange)"),
+                           ("missing", "missing a figure (orange)"),
+                           ("grey", "not in any report (grey)")):
+            if counts.get(key):
+                parts.append(f"{counts[key]} {label}")
+        self.cstatus.config(text=", ".join(parts))
 
 
 def main():

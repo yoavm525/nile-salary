@@ -24,7 +24,7 @@ def _put(page, x_right, y, text, size=8):
                      fontname="arial", fontfile=str(FONT))
 
 
-def _slip_page(doc, first, last, idn, month="11/2026"):
+def _slip_page(doc, first, last, idn, month="11/2026", net=None):
     page = doc.new_page(width=583, height=830)
     _put(page, 261, 105, month)
     _put(page, 511, 139, "מחלקה")
@@ -37,6 +37,9 @@ def _slip_page(doc, first, last, idn, month="11/2026"):
         _put(page, 390, 153, first, size=8.5)
         _put(page, 321, 153, idn, size=7.5)
     _put(page, 360, 164, "שעות עבודה")
+    if net is not None:
+        _put(page, 132, 634, "נטו לתשלום", size=8)
+        _put(page, 81, 634, net, size=9)
     return page
 
 
@@ -46,8 +49,9 @@ def pdf(tmp_path):
         pytest.skip("needs Arial")
     doc = fitz.open()
     _slip_page(doc, "דנה", "כהן לוי", "111111111")
-    _slip_page(doc, "דנה", "כהן לוי", "111111111")      # 2nd page, same person
-    _slip_page(doc, "אבי רון", "ישראלי", "222222222")
+    _slip_page(doc, "דנה", "כהן לוי", "111111111",       # 2nd page, same person
+               net="1,283.00")
+    _slip_page(doc, "אבי רון", "ישראלי", "222222222", net="500.00")
     _slip_page(doc, "", "", "")                          # no name: joins previous
     path = tmp_path / "all.pdf"
     doc.save(path)

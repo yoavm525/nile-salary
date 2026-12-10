@@ -9,6 +9,9 @@ name (either may have several words, e.g. "לילי מיכאלה" or
 "בר און אבולעפיה"). The month is printed as MM/YYYY next to
 "תלוש משכורת לחודש".
 
+A correction file from the accountant (one or more slips, same layout)
+replaces that worker's slip from the combined file: see apply_corrections.
+
 Pages are grouped into slips by ID number (תעודת זהות), so a slip that
 runs over two pages stays in one file. A page where no name can be read
 is attached to the slip before it; if there is none, it becomes its own
@@ -40,6 +43,16 @@ class Slip:
     id_number: str = ""
     month: str = ""   # "MM"
     year: str = ""    # "YYYY"
+    net: float | None = None          # "נטו לתשלום"
+    source: Path | None = None        # the PDF the pages come from
+    correction: bool = False          # came from a correction file
+
+    def key(self) -> str:
+        """Who this slip belongs to: the ID number without leading zeros,
+        or the name when the ID could not be read."""
+        if self.id_number:
+            return "id:" + self.id_number.lstrip("0")
+        return "name:" + clean_name(f"{self.first} {self.last}")
 
     @property
     def found(self) -> bool:
@@ -82,10 +95,40 @@ def _find_label(spans, label: str):
     return None
 
 
+def to_number(text) -> float | None:
+    """'1,283.00' -> 1283.0; None when it is not a number."""
+    if text is None:
+        return None
+    if isinstance(text, (int, float)):
+        return float(text)
+    t = str(text).replace(",", "").replace("₪", "").strip()
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def _read_net(spans) -> float | None:
+    """The amount printed just left of the "נטו לתשלום" label."""
+    label = _find_label(spans, "נטו לתשלום")
+    if not label:
+        return None
+    mid = (label[1] + label[3]) / 2
+    nums = [s for s in spans
+            if s[2] <= label[0] + 1 and abs((s[1] + s[3]) / 2 - mid) < 6
+            and to_number(s[4]) is not None]
+    if not nums:
+        return None
+    nearest = max(nums, key=lambda s: s[2])
+    return to_number(nearest[4])
+
+
 def read_page(page: fitz.Page) -> Slip:
-    """What one page says: name, ID, month. Empty fields when not found."""
+    """What one page says: name, ID, month, net pay. Empty fields when not
+    found."""
     spans = list(_spans(page))
     slip = Slip()
+    slip.net = _read_net(spans)
 
     for x0, y0, x1, y1, text in spans:
         m = MONTH_RE.fullmatch(text)
@@ -125,7 +168,8 @@ def read_page(page: fitz.Page) -> Slip:
     return slip
 
 
-def read_slips(pdf_path: str | Path) -> list[Slip]:
+def read_slips(pdf_path: str | Path, correction: bool = False) -> list[Slip]:
+    pdf_path = Path(pdf_path)
     slips: list[Slip] = []
     with fitz.open(pdf_path) as doc:
         for i, page in enumerate(doc):
@@ -135,8 +179,12 @@ def read_slips(pdf_path: str | Path) -> list[Slip]:
                 and info.id_number == prev.id_number
             if prev and (not info.found or same_person):
                 prev.pages.append(i)
+                if info.net is not None:      # the total is on the last page
+                    prev.net = info.net
                 continue
             info.pages = [i]
+            info.source = pdf_path
+            info.correction = correction
             slips.append(info)
     # A slip without a month borrows it from the rest of the file.
     months = [(s.month, s.year) for s in slips if s.month]
@@ -146,6 +194,29 @@ def read_slips(pdf_path: str | Path) -> list[Slip]:
             if not s.month:
                 s.month, s.year = common
     return slips
+
+
+def apply_corrections(master: list[Slip], corrections: list[Slip]
+                      ) -> tuple[list[Slip], list[Slip]]:
+    """The master slips with each corrected worker's slip swapped for the
+    correction (matched by ID number, else by name). A later correction for
+    the same worker wins over an earlier one. Corrections for workers not
+    in the master file are added at the end.
+    Returns (slips, corrections that matched nobody in the master)."""
+    latest: dict[str, Slip] = {}
+    for c in corrections:
+        latest[c.key()] = c
+    used = set()
+    result = []
+    for s in master:
+        c = latest.get(s.key())
+        if c is not None:
+            result.append(c)
+            used.add(s.key())
+        else:
+            result.append(s)
+    extra = [c for k, c in latest.items() if k not in used]
+    return result + extra, extra
 
 
 def plan_names(slips: list[Slip]) -> list[str]:
@@ -198,8 +269,13 @@ def split(pdf_path: str | Path, slips: list[Slip] | None = None,
     slips = slips if slips is not None else read_slips(pdf_path)
     names = names if names is not None else plan_names(slips)
     written = []
-    with fitz.open(pdf_path) as doc:
+    docs: dict[Path, fitz.Document] = {}   # master + correction files
+    try:
         for slip, name in zip(slips, names):
+            src = Path(slip.source) if slip.source else pdf_path
+            if src not in docs:
+                docs[src] = fitz.open(src)
+            doc = docs[src]
             part = fitz.open()
             for p in slip.pages:
                 part.insert_pdf(doc, from_page=p, to_page=p)
@@ -212,4 +288,7 @@ def split(pdf_path: str | Path, slips: list[Slip] | None = None,
                     pic = out_dir / png_name
                     doc[p].get_pixmap(dpi=PNG_DPI).save(pic)
                     written.append(pic)
+    finally:
+        for d in docs.values():
+            d.close()
     return written

@@ -7,10 +7,30 @@ Tick **Also save as PNG** to also get a picture of each page beside it
 (`2026_11_דנה_כהן.png`; a second page gets `_p2`).
 
 ## Use
-Open **Nile Salary** from the Desktop, press **Open payslips PDF…**, check the
-names in the list (a red row = no name found; double-click any row to change
-its file name), then **Split into files** and **Open folder**.
-You can also drop the PDF onto the Nile Salary icon.
+**Split payslips tab:** open **Nile Salary** from the Desktop, press **Open
+payslips PDF…**, check the names in the list (a red row = no name found;
+double-click any row to change its file name), then **Split into files** and
+**Open folder**. You can also drop the PDF onto the Nile Salary icon.
+
+**Corrections:** when the accountant sends a corrected slip for some workers,
+press **Add correction PDF…** (one or more files). For each worker in a
+correction file, the correction becomes their only slip (matched by ID
+number, else by name): it is what gets split and compared. Corrected rows are
+blue. A later correction for the same worker wins. Opening a new main file
+removes the corrections.
+
+**Compare with EZShift tab:** press **Load EZShift report…** and choose one or
+more EZShift salary reports (xlsx). For every worker in a report, the slip's
+"נטו לתשלום" is compared with the report's "ברוטו מחושב" (matched by ID
+number): red = different, yellow = less than 1 shekel apart (rounding),
+green = the same, orange = in a report but no payslip. Workers in no loaded
+report stay grey. Loading more reports adds their workers and keeps the ones
+already shown; a worker in two reports gets the amounts added up. The same
+report exported twice is noticed and not counted again.
+
+Note on the EZShift file: on each worker's "סך הכל" row the gross is in the
+column just right of the "ברוטו מחושב" header (the header row is one column
+short). See `ezshift.py`.
 
 ## How names are found
 Each slip page has a header row (מס' עובד, מחלקה, שם עובד, תעודת זהות…) and the
@@ -18,7 +38,7 @@ values right under it. The name sits there as two pieces of text: the right one
 is the last name, the left one the first name (either can be several words).
 The month is the MM/YYYY next to "תלוש משכורת לחודש". Pages are grouped by
 ID number, so a slip that runs over two pages stays in one file.
-See `splitter.py`.
+See `splitter.py`. The net pay is the amount just left of "נטו לתשלום".
 
 ## Develop
     python -m pip install -r requirements.txt -r requirements-dev.txt
