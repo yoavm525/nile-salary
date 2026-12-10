@@ -43,10 +43,7 @@ class App(tk.Tk):
     def __init__(self, start_file: str | None = None):
         super().__init__()
         self.title(f"{TITLE} {VERSION}")
-        try:   # logo in the title bar and taskbar, for every window
-            self.iconbitmap(default=str(asset("nile-salary.ico")))
-        except tk.TclError:
-            pass
+        self._set_icon()
         self.geometry("1080x660")
         self.minsize(640, 420)
         self.pdf: Path | None = None
@@ -75,6 +72,20 @@ class App(tk.Tk):
 
         if start_file:
             self.after(100, lambda: self.load(Path(start_file)))
+
+    def _set_icon(self):
+        """Logo in the title bar and taskbar, for every window. The big
+        picture is given too, so the taskbar doesn't stretch the 16 px one."""
+        try:
+            self.iconbitmap(default=str(asset("nile-salary.ico")))
+        except tk.TclError:
+            pass
+        try:
+            big = tk.PhotoImage(file=str(asset("icon-256.png")))
+            self._icons = [big, big.subsample(4), big.subsample(8)]  # keep refs
+            self.iconphoto(True, *self._icons)
+        except tk.TclError:
+            pass
 
     # ---- layout ----------------------------------------------------------
     @staticmethod
@@ -510,6 +521,13 @@ class ExtraDialog(tk.Toplevel):
 
 
 def main():
+    # Own taskbar identity: Windows then shows this window's icon instead of
+    # a cached copy of the exe's icon, and doesn't group it with other apps.
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Nile.Salary")
+    except Exception:
+        pass
     start = sys.argv[1] if len(sys.argv) > 1 else None
     App(start).mainloop()
 
