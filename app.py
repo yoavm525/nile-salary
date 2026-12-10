@@ -12,6 +12,10 @@ Workers in no loaded report stay grey; more reports add to the list.
 Double-click a worker there to set pay EZShift doesn't know about (a set
 bonus, a salary completed to an amount, or money for this month only), so
 it is expected instead of shown as a difference.
+
+Tab "Divisions": make categories (שחורי, אוגנדה, ...) and sort the workers
+into them. When splitting, each worker's files go into the subfolder of
+their division; workers without one stay in the main folder.
 """
 from __future__ import annotations
 
@@ -21,11 +25,12 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import divisions
 import extras
 import ezshift
 import splitter
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 TITLE = "Nile Salary"
 
 
@@ -60,15 +65,25 @@ class App(tk.Tk):
         except Exception as e:   # damaged file: start empty, don't overwrite it
             messagebox.showwarning(TITLE, f"Could not read the saved extra pay:\n{e}")
             self.extras = extras.Extras(extras.data_dir() / "workers (new).json")
+        try:
+            self.divisions = divisions.Divisions()
+        except Exception as e:
+            messagebox.showwarning(TITLE, f"Could not read the saved divisions:\n{e}")
+            self.divisions = divisions.Divisions(extras.data_dir() / "divisions (new).json")
+        self.div_rows: list[tuple[str, str, str]] = []   # (key, name, id) shown
 
         tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True, padx=6, pady=6)
         self.split_tab = ttk.Frame(tabs)
         self.compare_tab = ttk.Frame(tabs)
+        self.div_tab = ttk.Frame(tabs)
         tabs.add(self.split_tab, text="Split payslips")
         tabs.add(self.compare_tab, text="Compare with EZShift")
+        tabs.add(self.div_tab, text="Divisions")
         self._build_split_tab(self.split_tab)
         self._build_compare_tab(self.compare_tab)
+        self._build_div_tab(self.div_tab)
+        self.fill_divisions()
 
         if start_file:
             self.after(100, lambda: self.load(Path(start_file)))
@@ -124,6 +139,7 @@ class App(tk.Tk):
         self.table = self._table(tab, [
             ("pages", "Page", 60, "center", False),
             ("name", "Worker", 200, "e", True),
+            ("division", "Division (folder)", 110, "center", False),
             ("source", "From", 170, "w", False),
             ("file", "File name (double-click to change)", 380, "w", True)])
         self.table.tag_configure("missing", background="#ffe0e0")
@@ -248,6 +264,7 @@ class App(tk.Tk):
         self.slips, extra = splitter.apply_corrections(self.main_slips, self.corrections)
         names = splitter.plan_names(self.slips)
         self.names = [self.custom_names.get(s.key(), n) for s, n in zip(self.slips, names)]
+        self._extra_count = len(extra)
         self.fill_table(len(extra))
         n = len(self.correction_files)
         self.fix_label.config(
@@ -257,6 +274,7 @@ class App(tk.Tk):
             foreground="#555" if not n else "black")
         self.clear_fix_btn.config(state="normal" if n else "disabled")
         self.fill_compare()
+        self.fill_divisions()
 
     def fill_table(self, extra: int = 0):
         self.table.delete(*self.table.get_children())
@@ -272,8 +290,9 @@ class App(tk.Tk):
             if not slip.found:
                 tags = ("missing",)
                 missing += 1
+            division = self.divisions.of(slip.key()) or ""
             self.table.insert("", "end", iid=str(i),
-                              values=(pages, who, source, name), tags=tags)
+                              values=(pages, who, division, source, name), tags=tags)
         text = f"{len(self.slips)} payslips"
         if replaced:
             text += f" — {replaced - extra} replaced by a correction (blue)"
@@ -307,7 +326,8 @@ class App(tk.Tk):
             return
         folder = self.pdf.parent
         png = self.png_var.get()
-        files = splitter.output_names(self.slips, self.names, png)
+        targets = self._targets()
+        files = splitter.output_names(self.slips, targets, png)
         existing = [n for n in files if (folder / n).exists()]
         if existing and not messagebox.askyesno(
                 TITLE,
@@ -316,7 +336,7 @@ class App(tk.Tk):
             return
         # The table's file names (which the user may have changed) win.
         try:
-            written = splitter.split(self.pdf, self.slips, self.names, png=png)
+            written = splitter.split(self.pdf, self.slips, targets, png=png)
         except Exception as e:
             messagebox.showerror(TITLE, f"Splitting failed:\n{e}")
             return
@@ -324,11 +344,224 @@ class App(tk.Tk):
         if png:
             what += f" (PDF + PNG, {len(written)} files)"
         self.status.config(text=f"Done: {what} saved")
-        messagebox.showinfo(TITLE, f"Saved {what} in\n{folder}")
+        used = sorted({t.split("/")[0] for t in targets if "/" in t},
+                      key=lambda d: self.divisions.categories.index(d)
+                      if d in self.divisions.categories else 999)
+        loose = sum(1 for t in targets if "/" not in t)
+        where = ""
+        if used:
+            where = "\n\nIn subfolders: " + ", ".join(used)
+            if loose:
+                where += f"\n{loose} without a division are in the main folder."
+        messagebox.showinfo(TITLE, f"Saved {what} in\n{folder}{where}")
+
+    def _targets(self) -> list[str]:
+        """Each slip's output path relative to the PDF's folder: the
+        division's subfolder (if any) + the file name."""
+        out = []
+        for slip, name in zip(self.slips, self.names):
+            division = self.divisions.of(slip.key())
+            out.append(f"{division}/{name}" if division else name)
+        return out
 
     def open_folder(self):
         if self.pdf:
             os.startfile(self.pdf.parent)
+
+    # ---- divisions tab ---------------------------------------------------
+    def _build_div_tab(self, tab):
+        body = ttk.Frame(tab, padding=10)
+        body.pack(fill="both", expand=True)
+
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y", padx=(0, 12))
+        ttk.Label(left, text="Divisions", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.div_list = tk.Listbox(left, width=26, height=14, exportselection=False,
+                                   activestyle="none", font=("Segoe UI", 10))
+        self.div_list.pack(fill="y", expand=True, pady=(4, 6))
+        self.div_list.bind("<<ListboxSelect>>", lambda e: self.fill_div_table())
+        self.div_list.bind("<Double-1>", lambda e: self.rename_division())
+        for text, cmd in (("Add division…", self.add_division),
+                          ("Rename…", self.rename_division),
+                          ("Delete", self.delete_division)):
+            ttk.Button(left, text=text, command=cmd).pack(fill="x", pady=1)
+        updown = ttk.Frame(left)
+        updown.pack(fill="x", pady=(1, 0))
+        ttk.Button(updown, text="▲ Up", command=lambda: self.move_division(-1)
+                   ).pack(side="left", fill="x", expand=True)
+        ttk.Button(updown, text="▼ Down", command=lambda: self.move_division(1)
+                   ).pack(side="left", fill="x", expand=True)
+
+        right = ttk.Frame(body)
+        right.pack(side="left", fill="both", expand=True)
+        self.div_title = ttk.Label(right, text="", font=("Segoe UI", 10, "bold"))
+        self.div_title.pack(anchor="w")
+        frame = ttk.Frame(right)
+        frame.pack(fill="both", expand=True, pady=(4, 6))
+        self.div_table = ttk.Treeview(frame, columns=("name", "id", "division"),
+                                      show="headings", selectmode="extended")
+        for cid, head, width, anchor in (("name", "Worker", 220, "e"),
+                                         ("id", "ID", 100, "center"),
+                                         ("division", "Division", 140, "center")):
+            self.div_table.heading(cid, text=head)
+            self.div_table.column(cid, width=width, anchor=anchor)
+        self.div_table.tag_configure("none", background="#fff6cc")
+        self.div_table.tag_configure("away", foreground="#a0a0a0")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=self.div_table.yview)
+        self.div_table.configure(yscrollcommand=bar.set)
+        self.div_table.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+
+        move = ttk.Frame(right)
+        move.pack(fill="x")
+        ttk.Label(move, text="Put the selected workers in:").pack(side="left")
+        self.div_target = ttk.Combobox(move, state="readonly", width=18)
+        self.div_target.pack(side="left", padx=6)
+        ttk.Button(move, text="Move", command=self.move_workers).pack(side="left")
+        self.div_status = ttk.Label(move, text="", foreground="#555")
+        self.div_status.pack(side="left", padx=12)
+        ttk.Label(right, foreground="#777", text=(
+            "Select several workers with Ctrl or Shift. When splitting, each "
+            "division becomes a subfolder; workers without one stay in the main folder."
+        )).pack(anchor="w", pady=(6, 0))
+
+    NO_DIVISION = "No division"
+    ALL = "All workers"
+
+    def _div_selected(self) -> str:
+        sel = self.div_list.curselection()
+        return self._div_entries[sel[0]] if sel else self.ALL
+
+    def fill_divisions(self, select: str | None = None):
+        """Refresh the division list (with counts) and the workers table."""
+        current = select or (self._div_selected() if hasattr(self, "_div_entries")
+                             else self.ALL)
+        rows = self._div_workers()
+        counts: dict[str, int] = {}
+        for key, _, _ in rows:
+            d = self.divisions.of(key) or self.NO_DIVISION
+            counts[d] = counts.get(d, 0) + 1
+        self._div_entries = [self.ALL, self.NO_DIVISION] + self.divisions.categories
+        self.div_list.delete(0, "end")
+        for entry in self._div_entries:
+            n = len(rows) if entry == self.ALL else counts.get(entry, 0)
+            self.div_list.insert("end", f"{entry}  ({n})")
+        self.div_list.itemconfig(0, foreground="#333")
+        self.div_list.itemconfig(1, foreground="#a07000")
+        if current not in self._div_entries:
+            current = self.ALL
+        i = self._div_entries.index(current)
+        self.div_list.selection_clear(0, "end")
+        self.div_list.selection_set(i)
+        self.div_list.see(i)
+        self.div_target["values"] = self.divisions.categories + [self.NO_DIVISION]
+        if self.div_target.get() not in self.div_target["values"]:
+            self.div_target.set(self.divisions.categories[0]
+                                if self.divisions.categories else self.NO_DIVISION)
+        self.fill_div_table()
+        if self.slips:   # the split tab shows each worker's division
+            self.fill_table(getattr(self, "_extra_count", 0))
+
+    def _div_workers(self) -> list[tuple[str, str, str]]:
+        """(key, name, id): workers in the open payslips, then saved ones
+        not in this month's file."""
+        rows, seen = [], set()
+        for s in self.slips:
+            k = s.key()
+            if k in seen or not s.found:
+                continue
+            seen.add(k)
+            rows.append((k, f"{s.first} {s.last}".strip(), s.id_number))
+        self._here = set(seen)
+        for k, w in self.divisions.workers.items():
+            if k not in seen:
+                seen.add(k)
+                rows.append((k, w.get("name", ""), k[3:] if k.startswith("id:") else ""))
+        return rows
+
+    def fill_div_table(self):
+        chosen = self._div_selected()
+        self.div_table.delete(*self.div_table.get_children())
+        self.div_rows = []
+        for key, name, idn in self._div_workers():
+            d = self.divisions.of(key)
+            if chosen == self.NO_DIVISION and d is not None:
+                continue
+            if chosen not in (self.ALL, self.NO_DIVISION) and d != chosen:
+                continue
+            tags = ("none",) if d is None else ()
+            if key not in self._here:
+                tags = ("away",)
+            self.div_table.insert("", "end", iid=str(len(self.div_rows)), tags=tags,
+                                  values=(name, idn, d or "—"))
+            self.div_rows.append((key, name, idn))
+        title = chosen if chosen != self.ALL else "All workers"
+        if not self.slips:
+            title += "  (open the payslips PDF to see this month's workers)"
+        self.div_title.config(text=title)
+        away = sum(1 for k, _, _ in self.div_rows if k not in self._here)
+        self.div_status.config(text=f"{away} grey: not in this month's file" if away else "")
+
+    def move_workers(self):
+        picked = [self.div_rows[int(i)] for i in self.div_table.selection()]
+        if not picked:
+            messagebox.showinfo(TITLE, "Select one or more workers first.")
+            return
+        target = self.div_target.get()
+        division = None if target == self.NO_DIVISION else target
+        try:
+            self.divisions.assign([(k, n) for k, n, _ in picked], division)
+        except Exception as e:
+            messagebox.showerror(TITLE, f"Could not save:\n{e}")
+            return
+        self.fill_divisions()
+
+    def add_division(self):
+        name = simpledialog.askstring(TITLE, "Name of the new division:", parent=self)
+        if not name:
+            return
+        try:
+            name = self.divisions.add(name)
+        except Exception as e:
+            messagebox.showerror(TITLE, str(e))
+            return
+        self.div_target.set(name)
+        self.fill_divisions(select=name)
+
+    def rename_division(self):
+        old = self._div_selected()
+        if old in (self.ALL, self.NO_DIVISION):
+            return
+        new = simpledialog.askstring(TITLE, f"New name for {old}:", initialvalue=old,
+                                     parent=self)
+        if not new or new == old:
+            return
+        try:
+            new = self.divisions.rename(old, new)
+        except Exception as e:
+            messagebox.showerror(TITLE, str(e))
+            return
+        self.fill_divisions(select=new)
+
+    def delete_division(self):
+        name = self._div_selected()
+        if name in (self.ALL, self.NO_DIVISION):
+            return
+        n = self.divisions.count(name)
+        text = f"Delete the division {name}?"
+        if n:
+            text += f"\n\nIts {n} worker{'s' if n > 1 else ''} will have no division."
+        if not messagebox.askyesno(TITLE, text):
+            return
+        self.divisions.remove(name)
+        self.fill_divisions(select=self.ALL)
+
+    def move_division(self, step: int):
+        name = self._div_selected()
+        if name in (self.ALL, self.NO_DIVISION):
+            return
+        self.divisions.move(name, step)
+        self.fill_divisions(select=name)
 
     # ---- compare tab -----------------------------------------------------
     def _main_month(self) -> tuple[str, str]:

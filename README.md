@@ -36,6 +36,14 @@ note (e.g. pay missed last month). Expected = max(gross + bonus, complete-to)
 + this month's one-offs. Saved on this PC in `%APPDATA%\Nile Salary\workers.json`
 (never in this repo).
 
+**Divisions tab:** make categories (starts with שחורי, אוגנדה, חומוס, הנהלה;
+add, rename, delete, reorder) and sort the workers into them: select workers
+(Ctrl/Shift for several), pick a division, **Move**. Click a division on the
+left to see only its workers. When splitting, each worker's files go into a
+subfolder named after their division, next to the PDF; workers without a
+division stay in the main folder. Saved on this PC in
+`%APPDATA%\Nile Salary\divisions.json` (never in this repo).
+
 Note on the EZShift file: on each worker's "סך הכל" row the gross is in the
 column just right of the "ברוטו מחושב" header (the header row is one column
 short). See `ezshift.py`.

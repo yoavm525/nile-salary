@@ -261,7 +261,8 @@ def split(pdf_path: str | Path, slips: list[Slip] | None = None,
           out_dir: str | Path | None = None,
           png: bool = False) -> list[Path]:
     """Write one PDF per slip next to the input file (or into out_dir),
-    named by `names` (default: plan_names). With png=True each slip's
+    named by `names` (default: plan_names). A name may include a
+    subfolder ("שחורי/2026_11_x.pdf"); missing folders are created. With png=True each slip's
     pages are also saved as PNG pictures beside it. Existing files with
     the same name are replaced."""
     pdf_path = Path(pdf_path)
@@ -279,7 +280,8 @@ def split(pdf_path: str | Path, slips: list[Slip] | None = None,
             part = fitz.open()
             for p in slip.pages:
                 part.insert_pdf(doc, from_page=p, to_page=p)
-            target = out_dir / name
+            target = out_dir / name      # name may start with a subfolder
+            target.parent.mkdir(parents=True, exist_ok=True)
             part.save(target, garbage=3, deflate=True)
             part.close()
             written.append(target)
