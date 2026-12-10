@@ -1,0 +1,10 @@
+# build output
+build/
+dist/
+*.spec
+__pycache__/
+.pytest_cache/
+# never commit payslips or their pictures
+*.pdf
+*.PDF
+*.png

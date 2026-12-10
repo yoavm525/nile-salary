@@ -1,0 +1,29 @@
+# Nile Salary
+
+Splits the accountant's combined payslip PDF (all workers in one file) into
+one PDF per worker, saved in the same folder as the original and named
+`YYYY_MM_First_Last.pdf` (e.g. `2026_11_דנה_כהן.pdf`).
+Tick **Also save as PNG** to also get a picture of each page beside it
+(`2026_11_דנה_כהן.png`; a second page gets `_p2`).
+
+## Use
+Open **Nile Salary** from the Desktop, press **Open payslips PDF…**, check the
+names in the list (a red row = no name found; double-click any row to change
+its file name), then **Split into files** and **Open folder**.
+You can also drop the PDF onto the Nile Salary icon.
+
+## How names are found
+Each slip page has a header row (מס' עובד, מחלקה, שם עובד, תעודת זהות…) and the
+values right under it. The name sits there as two pieces of text: the right one
+is the last name, the left one the first name (either can be several words).
+The month is the MM/YYYY next to "תלוש משכורת לחודש". Pages are grouped by
+ID number, so a slip that runs over two pages stays in one file.
+See `splitter.py`.
+
+## Develop
+    python -m pip install -r requirements.txt -r requirements-dev.txt
+    python -m pytest -q
+    python app.py
+    python -m PyInstaller --noconfirm --onefile --windowed --name "Nile Salary" --icon assets/nile.ico app.py
+
+Version is `VERSION` in `app.py` (SemVer 0.x).
