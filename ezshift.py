@@ -28,6 +28,7 @@ from pathlib import Path
 
 import openpyxl
 
+from extras import Extra, Extras
 from splitter import Slip, clean_name, to_number
 
 HEBREW_MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי",
@@ -116,16 +117,32 @@ class Line:
     gross: float | None = None       # EZShift, summed over reports
     reports: list[str] = field(default_factory=list)
     on_slip: bool = True
+    key: str = ""
+    extra: Extra | None = None       # bonus / top-up / one-offs
+    month: str = ""                  # "YYYY-MM", for one-offs
 
     @property
     def in_report(self) -> bool:
         return bool(self.reports)
 
     @property
-    def diff(self) -> float | None:
-        if self.net is None or self.gross is None:
+    def expected(self) -> float | None:
+        """What the slip should say: EZShift's gross plus extra pay."""
+        if self.gross is None:
             return None
-        return round(self.net - self.gross, 2)
+        if self.extra is None:
+            return self.gross
+        return self.extra.expected(self.gross, self.month)
+
+    @property
+    def extra_text(self) -> str:
+        return self.extra.describe(self.month) if self.extra else ""
+
+    @property
+    def diff(self) -> float | None:
+        if self.net is None or self.expected is None:
+            return None
+        return round(self.net - self.expected, 2)
 
     @property
     def state(self) -> str:
@@ -164,7 +181,12 @@ class Comparison:
     def months(self) -> set[tuple[str, str]]:
         return {(r.month, r.year) for r in self.reports.values() if r.month}
 
-    def lines(self, slips: list[Slip]) -> list[Line]:
+    def lines(self, slips: list[Slip], extras: Extras | None = None,
+              month: str = "") -> list[Line]:
+        """month: "YYYY-MM" of the payslips, for one-off extras."""
+        def extra(k):
+            return extras.get(k) if extras else None
+
         gross: dict[str, float] = {}
         names: dict[str, ReportRow] = {}
         files: dict[str, list[str]] = {}
@@ -183,10 +205,12 @@ class Comparison:
             on_slip.add(k)
             out.append(Line(name=f"{s.first} {s.last}".strip(),
                             id_number=s.id_number, net=s.net,
-                            gross=gross.get(k), reports=files.get(k, [])))
+                            gross=gross.get(k), reports=files.get(k, []),
+                            key=k, extra=extra(k), month=month))
         for k, row in names.items():             # in a report, no slip
             if k not in on_slip:
                 out.append(Line(name=row.name, id_number=row.id_number,
                                 gross=gross.get(k), reports=files.get(k, []),
-                                on_slip=False))
+                                on_slip=False, key=k, extra=extra(k),
+                                month=month))
         return out

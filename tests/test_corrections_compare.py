@@ -127,3 +127,20 @@ def test_not_a_report(tmp_path):
     wb.save(tmp_path / "n.xlsx")
     with pytest.raises(ValueError):
         ezshift.read_report(tmp_path / "n.xlsx")
+
+
+def test_extra_pay_turns_difference_into_match(pdf, tmp_path, monkeypatch):
+    monkeypatch.setenv("NILE_SALARY_DATA", str(tmp_path))
+    from extras import Extra, Extras
+    slips = splitter.read_slips(pdf)
+    c = ezshift.Comparison()
+    c.add(ezshift.read_report(_report(tmp_path / "a.xlsx", "נובמבר 2026",
+                                      [("דנה", "111111111", 983.0),
+                                       ("אבי", "222222222", 100.0)])))
+    store = Extras()
+    assert [l.state for l in c.lines(slips, store, "2026-11")] == ["differs", "differs"]
+    store.set(slips[0].key(), Extra(bonus=300))
+    store.set(slips[1].key(), Extra(complete_to=500))
+    lines = c.lines(slips, store, "2026-11")
+    assert [(l.state, l.expected, l.extra_text) for l in lines] == [
+        ("same", 1283.0, "+300 bonus"), ("same", 500.0, "to 500")]

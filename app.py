@@ -9,6 +9,9 @@ becomes the only slip used for that worker), then split.
 Tab "Compare with EZShift": load one or more EZShift salary reports (xlsx);
 each worker's "נטו לתשלום" is compared with the report's "ברוטו מחושב".
 Workers in no loaded report stay grey; more reports add to the list.
+Double-click a worker there to set pay EZShift doesn't know about (a set
+bonus, a salary completed to an amount, or money for this month only), so
+it is expected instead of shown as a difference.
 """
 from __future__ import annotations
 
@@ -18,10 +21,11 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import extras
 import ezshift
 import splitter
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 TITLE = "Nile Salary"
 
 
@@ -33,7 +37,7 @@ class App(tk.Tk):
     def __init__(self, start_file: str | None = None):
         super().__init__()
         self.title(f"{TITLE} {VERSION}")
-        self.geometry("900x660")
+        self.geometry("1080x660")
         self.minsize(640, 420)
         self.pdf: Path | None = None
         self.main_slips: list[splitter.Slip] = []
@@ -43,6 +47,12 @@ class App(tk.Tk):
         self.names: list[str] = []
         self.custom_names: dict[str, str] = {}    # slip key -> typed name
         self.comparison = ezshift.Comparison()
+        self.lines: list[ezshift.Line] = []
+        try:
+            self.extras = extras.Extras()
+        except Exception as e:   # damaged file: start empty, don't overwrite it
+            messagebox.showwarning(TITLE, f"Could not read the saved extra pay:\n{e}")
+            self.extras = extras.Extras(extras.data_dir() / "workers (new).json")
 
         tabs = ttk.Notebook(self)
         tabs.pack(fill="both", expand=True, padx=6, pady=6)
@@ -130,8 +140,10 @@ class App(tk.Tk):
             ("id", "ID", 90, "center", False),
             ("net", "נטו לתשלום (slip)", 120, "e", False),
             ("gross", "ברוטו מחושב (EZShift)", 140, "e", False),
+            ("extra", "Extra pay (double-click)", 170, "w", False),
             ("diff", "Difference", 90, "e", False),
-            ("note", "", 230, "w", True)])
+            ("note", "", 200, "w", True)])
+        self.ctable.bind("<Double-1>", self.edit_extra)
         self.ctable.tag_configure("grey", foreground="#a0a0a0")
         self.ctable.tag_configure("same", background="#e3f6e3")
         self.ctable.tag_configure("rounding", background="#fff6cc")
@@ -349,10 +361,12 @@ class App(tk.Tk):
         if not self.slips and not n:
             return
         counts: dict[str, int] = {}
-        for i, line in enumerate(self.comparison.lines(self.slips)):
+        self.lines = self.comparison.lines(self.slips, self.extras, self._month_key())
+        for i, line in enumerate(self.lines):
             state = line.state
             counts[state] = counts.get(state, 0) + 1
-            diff = "" if line.diff is None else f"{line.diff:+,.2f}"
+            diff = "" if line.diff is None else \
+                f"{line.diff:+,.2f}" if line.diff else "0.00"
             note = {"grey": "not in any loaded report",
                     "same": "same",
                     "rounding": "rounding (less than 1 shekel)",
@@ -363,7 +377,7 @@ class App(tk.Tk):
                 note += f" — from {len(line.reports)} reports added up"
             self.ctable.insert("", "end", iid=str(i), tags=(state,), values=(
                 line.name, line.id_number, money(line.net), money(line.gross),
-                diff, note))
+                line.extra_text, diff, note))
         if not n:
             self.cstatus.config(text=f"{len(self.slips)} payslips. Load an EZShift "
                                 "report to compare.")
@@ -378,7 +392,111 @@ class App(tk.Tk):
                            ("grey", "not in any report (grey)")):
             if counts.get(key):
                 parts.append(f"{counts[key]} {label}")
-        self.cstatus.config(text=", ".join(parts))
+        self.cstatus.config(text=", ".join(parts)
+                            + ". Double-click a worker to set extra pay.")
+
+    def _month_key(self) -> str:
+        """"YYYY-MM" of the payslips (else of the reports), for one-offs."""
+        month, year = self._main_month()
+        if not month and self.comparison.months():
+            month, year = sorted(self.comparison.months())[-1]
+        return f"{year}-{month}" if month else ""
+
+    def edit_extra(self, event):
+        row = self.ctable.identify_row(event.y)
+        if not row:
+            return
+        line = self.lines[int(row)]
+        current = self.extras.get(line.key) or extras.Extra()
+        dialog = ExtraDialog(self, line.name, current, self._month_key())
+        self.wait_window(dialog)
+        if dialog.result is not None:
+            dialog.result.name = line.name
+            try:
+                self.extras.set(line.key, dialog.result)
+            except Exception as e:
+                messagebox.showerror(TITLE, f"Could not save:\n{e}")
+            self.fill_compare()
+
+
+class ExtraDialog(tk.Toplevel):
+    """Bonus / complete-to / this month's one-off for one worker."""
+
+    def __init__(self, parent, name: str, current: extras.Extra, month: str):
+        super().__init__(parent)
+        self.title(f"Extra pay - {name}")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result: extras.Extra | None = None
+        self.current, self.month = current, month
+        once = current.one_offs(month)
+
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both")
+        ttk.Label(f, text=name, font=("Segoe UI", 11, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="e", pady=(0, 10))
+
+        def field(r, label, value, hint):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=3)
+            var = tk.StringVar(value=value)
+            ttk.Entry(f, textvariable=var, width=16).grid(row=r, column=1, sticky="w")
+            ttk.Label(f, text=hint, foreground="#777").grid(
+                row=r + 1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+            return var
+
+        def num(v):
+            return "" if not v else f"{v:g}"
+
+        self.bonus = field(1, "Bonus every month:", num(current.bonus),
+                           "Added to EZShift's gross every month, e.g. 300.")
+        self.complete = field(3, "Complete salary to:", num(current.complete_to),
+                              "If the pay is lower, it is topped up to this, e.g. 15000.")
+        shown = f"{month[5:]}/{month[:4]}" if month else "this month"
+        self.once_amount = field(5, f"Only in {shown}:",
+                                 num(sum(o.amount for o in once)),
+                                 "Money for this month only, e.g. pay missed last month.")
+        ttk.Label(f, text="Note for it:").grid(row=7, column=0, sticky="w")
+        self.once_note = tk.StringVar(value="; ".join(o.note for o in once if o.note))
+        ttk.Entry(f, textvariable=self.once_note, width=30).grid(row=7, column=1, sticky="w")
+
+        buttons = ttk.Frame(f)
+        buttons.grid(row=8, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", command=self.save).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self.save())
+        self.bind("<Escape>", lambda e: self.destroy())
+        # open in the middle of the main window
+        self.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.grab_set()
+
+    def save(self):
+        def number(var, label):
+            text = var.get().strip()
+            if not text:
+                return None
+            value = splitter.to_number(text)
+            if value is None:
+                raise ValueError(f"{label}: '{text}' is not a number")
+            return value
+        try:
+            bonus = number(self.bonus, "Bonus") or 0.0
+            complete = number(self.complete, "Complete salary to")
+            once = number(self.once_amount, "This month")
+        except ValueError as e:
+            messagebox.showerror(TITLE, str(e), parent=self)
+            return
+        result = extras.Extra(bonus=bonus, complete_to=complete,
+                              once=dict(self.current.once))
+        if self.month:
+            if once:
+                result.once[self.month] = [extras.OneOff(once, self.once_note.get().strip())]
+            else:
+                result.once.pop(self.month, None)
+        self.result = result
+        self.destroy()
 
 
 def main():

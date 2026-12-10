@@ -28,6 +28,14 @@ report stay grey. Loading more reports adds their workers and keeps the ones
 already shown; a worker in two reports gets the amounts added up. The same
 report exported twice is noticed and not counted again.
 
+**Extra pay:** double-click a worker on the compare tab to tell the program
+about pay EZShift doesn't know about, so it is expected instead of red:
+a **bonus every month** (added to EZShift's gross), **complete salary to**
+(topped up to this amount when lower), or money **only in this month** with a
+note (e.g. pay missed last month). Expected = max(gross + bonus, complete-to)
++ this month's one-offs. Saved on this PC in `%APPDATA%\Nile Salary\workers.json`
+(never in this repo).
+
 Note on the EZShift file: on each worker's "סך הכל" row the gross is in the
 column just right of the "ברוטו מחושב" header (the header row is one column
 short). See `ezshift.py`.
