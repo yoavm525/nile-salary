@@ -3,7 +3,7 @@ workers are sorted into. When splitting, each worker's files go into a
 subfolder named after their division; workers without a division stay in
 the main folder.
 
-Saved as JSON next to the extra pay (see extras.data_dir), keyed by the
+Saved as JSON in Documents\\Nile Salary next to the extra pay (see extras.data_dir), keyed by the
 worker's ID number like everything else:
     {"categories": ["שחורי", ...],
      "workers": {"id:123": {"name": "דנה כהן", "division": "שחורי"}}}
@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from extras import data_dir
+from extras import data_file
 from splitter import clean_name
 
 DEFAULT_CATEGORIES = ["שחורי", "אוגנדה", "חומוס", "הנהלה"]
@@ -21,7 +21,7 @@ DEFAULT_CATEGORIES = ["שחורי", "אוגנדה", "חומוס", "הנהלה"]
 
 class Divisions:
     def __init__(self, path: Path | None = None):
-        self.path = path or data_dir() / "divisions.json"
+        self.path = path or data_file("divisions.json")
         self.categories: list[str] = []
         self.workers: dict[str, dict] = {}   # key -> {"name", "division"}
         self.load()

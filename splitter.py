@@ -246,11 +246,12 @@ def png_names(slip: Slip, name: str) -> list[str]:
 
 
 def output_names(slips: list[Slip], names: list[str],
-                 png: bool = False) -> list[str]:
+                 png: bool = False, pdf: bool = True) -> list[str]:
     """Every file name split() will write, in order."""
     out = []
     for slip, name in zip(slips, names):
-        out.append(name)
+        if pdf:
+            out.append(name)
         if png:
             out.extend(png_names(slip, name))
     return out
@@ -259,12 +260,13 @@ def output_names(slips: list[Slip], names: list[str],
 def split(pdf_path: str | Path, slips: list[Slip] | None = None,
           names: list[str] | None = None,
           out_dir: str | Path | None = None,
-          png: bool = False) -> list[Path]:
+          png: bool = False, pdf: bool = True) -> list[Path]:
     """Write one PDF per slip next to the input file (or into out_dir),
     named by `names` (default: plan_names). A name may include a
-    subfolder ("שחורי/2026_11_x.pdf"); missing folders are created. With png=True each slip's
-    pages are also saved as PNG pictures beside it. Existing files with
-    the same name are replaced."""
+    subfolder ("שחורי/2026_11_x.pdf"); missing folders are created.
+    pdf / png choose what is written: the slip as a PDF, and/or each of its
+    pages as a PNG picture (same name, .png). Existing files with the same
+    name are replaced."""
     pdf_path = Path(pdf_path)
     out_dir = Path(out_dir) if out_dir else pdf_path.parent
     slips = slips if slips is not None else read_slips(pdf_path)
@@ -277,14 +279,15 @@ def split(pdf_path: str | Path, slips: list[Slip] | None = None,
             if src not in docs:
                 docs[src] = fitz.open(src)
             doc = docs[src]
-            part = fitz.open()
-            for p in slip.pages:
-                part.insert_pdf(doc, from_page=p, to_page=p)
             target = out_dir / name      # name may start with a subfolder
             target.parent.mkdir(parents=True, exist_ok=True)
-            part.save(target, garbage=3, deflate=True)
-            part.close()
-            written.append(target)
+            if pdf:
+                part = fitz.open()
+                for p in slip.pages:
+                    part.insert_pdf(doc, from_page=p, to_page=p)
+                part.save(target, garbage=3, deflate=True)
+                part.close()
+                written.append(target)
             if png:
                 for p, png_name in zip(slip.pages, png_names(slip, name)):
                     pic = out_dir / png_name

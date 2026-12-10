@@ -10,7 +10,7 @@ comparison expects it instead of flagging it:
 Expected net = max(EZShift gross + bonus, complete_to) + this month's
 one-offs.
 
-Saved as JSON in %APPDATA%\\Nile Salary\\workers.json (or the folder in the
+Saved as JSON in Documents\\Nile Salary\\workers.json (or the folder in the
 NILE_SALARY_DATA environment variable, used by the tests), keyed by the
 worker's ID number like everything else.
 """
@@ -18,15 +18,53 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
+def _documents() -> Path:
+    """The user's Documents folder, also when Windows has moved it (e.g. to
+    OneDrive)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        # CSIDL_PERSONAL = 5 (Documents)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:
+            return Path(buf.value)
+    except Exception:
+        pass
+    return Path.home() / "Documents"
+
+
 def data_dir() -> Path:
+    """Where bonuses and divisions are kept: Documents\\Nile Salary.
+
+    Not AppData: programs started from inside some apps (e.g. the Claude
+    desktop app) get a private copy of AppData, so settings saved there
+    were invisible when the program was opened from the Desktop."""
     override = os.environ.get("NILE_SALARY_DATA")
     if override:
         return Path(override)
+    return _documents() / "Nile Salary"
+
+
+def legacy_dir() -> Path:
+    """Where versions up to 0.5.0 saved (AppData\\Roaming\\Nile Salary)."""
     return Path(os.environ.get("APPDATA", Path.home())) / "Nile Salary"
+
+
+def data_file(name: str) -> Path:
+    """Path of a settings file; copied over from the old AppData folder the
+    first time, so nothing saved by an older version is lost."""
+    path = data_dir() / name
+    if not path.exists() and not os.environ.get("NILE_SALARY_DATA"):
+        old = legacy_dir() / name
+        if old.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old, path)
+    return path
 
 
 @dataclass
@@ -70,7 +108,7 @@ class Extra:
 
 class Extras:
     def __init__(self, path: Path | None = None):
-        self.path = path or data_dir() / "workers.json"
+        self.path = path or data_file("workers.json")
         self.by_key: dict[str, Extra] = {}
         self.load()
 

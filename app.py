@@ -30,7 +30,7 @@ import extras
 import ezshift
 import splitter
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 TITLE = "Nile Salary"
 
 
@@ -154,9 +154,12 @@ class App(tk.Tk):
         self.split_btn = ttk.Button(bottom, text="Split into files", command=self.split,
                                     state="disabled")
         self.split_btn.pack(side="right", padx=8)
+        # Packed right to left: [PDF] [PNG] [Split] [Open folder]
         self.png_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bottom, text="Also save as PNG", variable=self.png_var
-                        ).pack(side="right")
+        self.pdf_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bottom, text="PNG", variable=self.png_var).pack(side="right")
+        ttk.Checkbutton(bottom, text="PDF", variable=self.pdf_var
+                        ).pack(side="right", padx=(0, 6))
         # Packed last so a long message never squeezes the buttons.
         self.status = ttk.Label(bottom, text="")
         self.status.pack(side="left", fill="x", expand=True)
@@ -325,9 +328,12 @@ class App(tk.Tk):
                                  "Double-click one of them to change it.")
             return
         folder = self.pdf.parent
-        png = self.png_var.get()
+        png, pdf = self.png_var.get(), self.pdf_var.get()
+        if not (png or pdf):
+            messagebox.showinfo(TITLE, "Tick PDF, PNG or both to choose what to save.")
+            return
         targets = self._targets()
-        files = splitter.output_names(self.slips, targets, png)
+        files = splitter.output_names(self.slips, targets, png, pdf)
         existing = [n for n in files if (folder / n).exists()]
         if existing and not messagebox.askyesno(
                 TITLE,
@@ -336,13 +342,12 @@ class App(tk.Tk):
             return
         # The table's file names (which the user may have changed) win.
         try:
-            written = splitter.split(self.pdf, self.slips, targets, png=png)
+            written = splitter.split(self.pdf, self.slips, targets, png=png, pdf=pdf)
         except Exception as e:
             messagebox.showerror(TITLE, f"Splitting failed:\n{e}")
             return
-        what = f"{len(self.slips)} payslips"
-        if png:
-            what += f" (PDF + PNG, {len(written)} files)"
+        kinds = " + ".join(k for k, on in (("PDF", pdf), ("PNG", png)) if on)
+        what = f"{len(self.slips)} payslips ({kinds}, {len(written)} files)"
         self.status.config(text=f"Done: {what} saved")
         used = sorted({t.split("/")[0] for t in targets if "/" in t},
                       key=lambda d: self.divisions.categories.index(d)
@@ -424,6 +429,9 @@ class App(tk.Tk):
             "Select several workers with Ctrl or Shift. When splitting, each "
             "division becomes a subfolder; workers without one stay in the main folder."
         )).pack(anchor="w", pady=(6, 0))
+        ttk.Label(right, foreground="#777",
+                  text=f"Divisions and extra pay are saved in {extras.data_dir()}"
+                  ).pack(anchor="w")
 
     NO_DIVISION = "No division"
     ALL = "All workers"

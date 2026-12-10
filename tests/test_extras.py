@@ -56,7 +56,36 @@ def test_clearing_removes_worker(data_dir):
     assert Extras().get("id:1") is None
 
 
-def test_default_folder_is_appdata(monkeypatch):
+def test_default_folder_is_documents(monkeypatch, tmp_path):
     monkeypatch.delenv("NILE_SALARY_DATA")
-    monkeypatch.setenv("APPDATA", r"C:\x")
-    assert str(extras.data_dir()) == r"C:\x\Nile Salary"
+    monkeypatch.setattr(extras, "_documents", lambda: tmp_path / "Docs")
+    assert extras.data_dir() == tmp_path / "Docs" / "Nile Salary"
+    assert extras._documents.__name__  # real lookup exists
+
+
+
+def test_old_appdata_settings_are_copied_over(tmp_path, monkeypatch):
+    monkeypatch.delenv("NILE_SALARY_DATA")
+    old = tmp_path / "Roaming" / "Nile Salary"
+    old.mkdir(parents=True)
+    (old / "workers.json").write_text('{"id:1": {"name": "x", "bonus": 300}}',
+                                      encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setattr(extras, "_documents", lambda: tmp_path / "Docs")
+    store = Extras()
+    assert store.path == tmp_path / "Docs" / "Nile Salary" / "workers.json"
+    assert store.get("id:1").bonus == 300
+    assert store.path.exists()          # copied, old file left in place
+    assert (old / "workers.json").exists()
+
+
+def test_new_location_wins_over_old(tmp_path, monkeypatch):
+    monkeypatch.delenv("NILE_SALARY_DATA")
+    for folder, bonus in (("Roaming", 1), ("Docs", 2)):
+        d = tmp_path / folder / "Nile Salary"
+        d.mkdir(parents=True)
+        (d / "workers.json").write_text(f'{{"id:1": {{"bonus": {bonus}}}}}',
+                                        encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setattr(extras, "_documents", lambda: tmp_path / "Docs")
+    assert Extras().get("id:1").bonus == 2

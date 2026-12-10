@@ -71,3 +71,18 @@ def test_split_into_division_folders(pdf, tmp_path):
         "2026_11_אבי רון_ישראלי.pdf", "2026_11_אבי רון_ישראלי.png",
         "2026_11_אבי רון_ישראלי_p2.png"])
     assert fitz.open(out / "אוגנדה" / names[0]).page_count == 2
+
+
+def test_png_only_into_division_folder(pdf, tmp_path):
+    slips = splitter.read_slips(pdf)
+    names = splitter.plan_names(slips)
+    targets = [f"חומוס/{names[0]}", names[1]]
+    out = tmp_path / "out"
+    written = splitter.split(pdf, slips, targets, out_dir=out, png=True, pdf=False)
+    rel = sorted(str(p.relative_to(out)).replace("\\", "/") for p in written)
+    assert rel == sorted([
+        "חומוס/2026_11_דנה_כהן לוי.png", "חומוס/2026_11_דנה_כהן לוי_p2.png",
+        "2026_11_אבי רון_ישראלי.png", "2026_11_אבי רון_ישראלי_p2.png"])
+    assert not list(out.rglob("*.pdf"))
+    assert splitter.output_names(slips, targets, png=True, pdf=False) == [
+        str(p.relative_to(out)).replace("\\", "/") for p in written]

@@ -3,8 +3,8 @@
 Splits the accountant's combined payslip PDF (all workers in one file) into
 one PDF per worker, saved in the same folder as the original and named
 `YYYY_MM_First_Last.pdf` (e.g. `2026_11_דנה_כהן.pdf`).
-Tick **Also save as PNG** to also get a picture of each page beside it
-(`2026_11_דנה_כהן.png`; a second page gets `_p2`).
+Tick **PDF**, **PNG** or both to choose what is saved: the PNG is a picture
+of each page (`2026_11_דנה_כהן.png`; a second page gets `_p2`).
 
 ## Use
 **Split payslips tab:** open **Nile Salary** from the Desktop, press **Open
@@ -33,7 +33,7 @@ about pay EZShift doesn't know about, so it is expected instead of red:
 a **bonus every month** (added to EZShift's gross), **complete salary to**
 (topped up to this amount when lower), or money **only in this month** with a
 note (e.g. pay missed last month). Expected = max(gross + bonus, complete-to)
-+ this month's one-offs. Saved on this PC in `%APPDATA%\Nile Salary\workers.json`
++ this month's one-offs. Saved on this PC in `Documents\Nile Salary\workers.json`
 (never in this repo).
 
 **Divisions tab:** make categories (starts with שחורי, אוגנדה, חומוס, הנהלה;
@@ -42,7 +42,11 @@ add, rename, delete, reorder) and sort the workers into them: select workers
 left to see only its workers. When splitting, each worker's files go into a
 subfolder named after their division, next to the PDF; workers without a
 division stay in the main folder. Saved on this PC in
-`%APPDATA%\Nile Salary\divisions.json` (never in this repo).
+`Documents\Nile Salary\divisions.json` (never in this repo). Settings are
+kept in Documents, not AppData: a program started from inside some apps gets a
+private copy of AppData, so settings saved there were lost when the program was
+opened from the Desktop. Files saved by older versions in AppData are copied over
+automatically.
 
 Note on the EZShift file: on each worker's "סך הכל" row the gross is in the
 column just right of the "ברוטו מחושב" header (the header row is one column
