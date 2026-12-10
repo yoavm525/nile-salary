@@ -52,6 +52,9 @@ See `splitter.py`. The net pay is the amount just left of "נטו לתשלום".
     python -m pip install -r requirements.txt -r requirements-dev.txt
     python -m pytest -q
     python app.py
-    python -m PyInstaller --noconfirm --onefile --windowed --name "Nile Salary" --icon assets/nile.ico app.py
+    python -m PyInstaller --noconfirm --onefile --windowed --name "Nile Salary" --icon assets/nile-salary.ico --add-data "assets;assets" app.py
+
+The logo is `assets/Nile Salary Logo.png`; `nile-salary.ico` (16-256 px) and
+`icon-256.png` are made from it.
 
 Version is `VERSION` in `app.py` (SemVer 0.x).

@@ -29,6 +29,12 @@ VERSION = "0.4.0"
 TITLE = "Nile Salary"
 
 
+def asset(name: str) -> Path:
+    """A file from assets/, also inside the one-file exe."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+    return base / "assets" / name
+
+
 def money(v: float | None) -> str:
     return "" if v is None else f"{v:,.2f}"
 
@@ -37,6 +43,10 @@ class App(tk.Tk):
     def __init__(self, start_file: str | None = None):
         super().__init__()
         self.title(f"{TITLE} {VERSION}")
+        try:   # logo in the title bar and taskbar, for every window
+            self.iconbitmap(default=str(asset("nile-salary.ico")))
+        except tk.TclError:
+            pass
         self.geometry("1080x660")
         self.minsize(640, 420)
         self.pdf: Path | None = None
