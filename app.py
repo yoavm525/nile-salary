@@ -25,12 +25,14 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+import days
 import divisions
 import extras
 import ezshift
+import nile_manager
 import splitter
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 TITLE = "Nile Salary"
 
 
@@ -77,13 +79,20 @@ class App(tk.Tk):
         self.split_tab = ttk.Frame(tabs)
         self.compare_tab = ttk.Frame(tabs)
         self.div_tab = ttk.Frame(tabs)
+        self.days_tab = ttk.Frame(tabs)
         tabs.add(self.split_tab, text="Split payslips")
         tabs.add(self.compare_tab, text="Compare with EZShift")
         tabs.add(self.div_tab, text="Divisions")
+        tabs.add(self.days_tab, text="Daily hours")
         self._build_split_tab(self.split_tab)
         self._build_compare_tab(self.compare_tab)
         self._build_div_tab(self.div_tab)
         self.fill_divisions()
+        self.day_settings = days.Settings()
+        self.month_data: dict | None = None
+        self.day_list: list[days.Day] = []
+        self.day_rows: dict[str, days.Shift] = {}
+        self._build_days_tab(self.days_tab)
 
         if start_file:
             self.after(100, lambda: self.load(Path(start_file)))
@@ -679,6 +688,269 @@ class App(tk.Tk):
             except Exception as e:
                 messagebox.showerror(TITLE, f"Could not save:\n{e}")
             self.fill_compare()
+
+
+    # ---- daily hours (for EZShift's entry screen) --------------------------
+    def _build_days_tab(self, tab):
+        top = ttk.Frame(tab, padding=10)
+        top.pack(fill="x")
+        ttk.Label(top, text="Month:").pack(side="left")
+        today = __import__("datetime").date.today()
+        months = []
+        y, m = today.year, today.month
+        for _ in range(4):
+            months.append(f"{m:02d}/{y}")
+            y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+        self.days_month = tk.StringVar(value=months[0])
+        box = ttk.Combobox(top, textvariable=self.days_month, values=months, width=9, state="readonly")
+        box.pack(side="left", padx=(4, 8))
+        box.bind("<<ComboboxSelected>>", lambda e: self.show_cached_month())
+        self.days_load_btn = ttk.Button(top, text="Load from nile-manager", command=self.load_month)
+        self.days_load_btn.pack(side="left")
+        ttk.Button(top, text="Rates...", command=self.edit_rates).pack(side="left", padx=8)
+        self.days_status = ttk.Label(top, text="", foreground="#555")
+        self.days_status.pack(side="left", padx=8, fill="x", expand=True)
+
+        body = ttk.Frame(tab, padding=(10, 0, 10, 0))
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="y")
+        ttk.Label(left, text="Days", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.days_listbox = tk.Listbox(left, width=24, exportselection=False, font=("Segoe UI", 10))
+        self.days_listbox.pack(fill="y", expand=True, pady=(4, 0))
+        self.days_listbox.bind("<<ListboxSelect>>", lambda e: self.fill_day())
+
+        right = ttk.Frame(body)
+        right.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        self.day_title = ttk.Label(right, text="", font=("Segoe UI", 12, "bold"))
+        self.day_title.pack(anchor="w")
+        self.day_tips = ttk.Label(right, text="", font=("Segoe UI", 11))
+        self.day_tips.pack(anchor="w", pady=(2, 6))
+        frame = ttk.Frame(right)
+        frame.pack(fill="both", expand=True)
+        cols = [("start", "Start", 70), ("end", "End", 70), ("hours", "Hours", 70),
+                ("hourly", "Per hour", 90), ("total", "Total", 90), ("note", "Note", 300)]
+        self.day_table = ttk.Treeview(frame, columns=[c[0] for c in cols], show="tree headings")
+        self.day_table.heading("#0", text="Worker")
+        self.day_table.column("#0", width=200, anchor="e")
+        for cid, head, width in cols:
+            self.day_table.heading(cid, text=head)
+            self.day_table.column(cid, width=width, anchor="w" if cid == "note" else "center",
+                                  stretch=cid == "note")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=self.day_table.yview)
+        self.day_table.configure(yscrollcommand=bar.set)
+        self.day_table.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        self.day_table.tag_configure("group", background="#e8e8f4", font=("Segoe UI", 10, "bold"))
+        self.day_table.tag_configure("cut", background="#fff6d5")
+        self.day_table.tag_configure("bad", background="#ffd9d9")
+        self.day_table.bind("<Double-1>", self.change_group)
+        ttk.Label(tab, padding=(10, 4, 10, 8), foreground="#666", wraplength=1040, justify="left", text=(
+            "Day shifts (before 15:00) are Hummus on Fri/Sat and Hauling Sun-Thu; evening shifts are Ladin for "
+            "Ladin workers (not Fri), otherwise the bar's. Yellow: hours cut to the group's window. "
+            "Double-click a worker to move the shift to another group.")).pack(fill="x")
+        self.show_cached_month()
+
+    def _days_ym(self) -> tuple[int, int]:
+        m, y = self.days_month.get().split("/")
+        return int(y), int(m)
+
+    def show_cached_month(self):
+        y, m = self._days_ym()
+        data = nile_manager.cached(y, m)
+        self.month_data = data
+        self.days_status.config(text="Saved copy; press Load for the newest." if data else
+                                "Press Load to read this month's hours from nile-manager.")
+        self.fill_days()
+
+    def load_month(self):
+        import threading
+        y, m = self._days_ym()
+        self.days_load_btn.state(["disabled"])
+        self.days_status.config(text="Reading from nile-manager (up to 2 minutes if it was asleep)...")
+
+        def work():
+            try:
+                data, error = nile_manager.fetch_month(y, m), None
+            except nile_manager.NotConnected as e:
+                data, error = None, str(e)
+            except Exception as e:   # no internet, site down, timeout
+                data, error = None, f"Could not reach nile-manager: {e}"
+            self.after(0, lambda: self._month_loaded(y, m, data, error))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _month_loaded(self, y, m, data, error):
+        self.days_load_btn.state(["!disabled"])
+        if error:
+            self.days_status.config(text=error)
+            return
+        if (y, m) != self._days_ym():
+            return
+        self.month_data = data
+        stamp = __import__("datetime").datetime.now().strftime("%H:%M")
+        self.days_status.config(text=f"Read at {stamp}.")
+        self.fill_days()
+
+    def _ladin(self) -> days.LadinWorkers:
+        names = [w["name"] for w in self.divisions.workers.values() if w.get("division") == "לדין"]
+        return days.LadinWorkers.from_sources((self.month_data or {}).get("ignored", []), names)
+
+    def fill_days(self, keep: str | None = None):
+        self.days_listbox.delete(0, "end")
+        self.day_list = []
+        if self.month_data:
+            y, m = self._days_ym()
+            built = days.build(self.month_data, self._ladin(), self.day_settings.overrides)
+            self.day_list = [d for d in built if (d.day.year, d.day.month) == (y, m)]
+        for d in self.day_list:
+            tips = f"{d.tips:,.0f}" if d.has_z else "no Z"
+            self.days_listbox.insert("end", f"{d.day:%a %d/%m}   tips {tips}")
+        if self.day_list:
+            index = next((i for i, d in enumerate(self.day_list) if d.day.isoformat() == keep), len(self.day_list) - 1)
+            self.days_listbox.selection_set(index)
+            self.days_listbox.see(index)
+        self.fill_day()
+
+    def fill_day(self):
+        t = self.day_table
+        t.delete(*t.get_children())
+        self.day_rows = {}
+        sel = self.days_listbox.curselection()
+        if not sel:
+            self.day_title.config(text="")
+            self.day_tips.config(text="")
+            return
+        d = self.day_list[sel[0]]
+        rates = self.day_settings.rates
+        self.day_title.config(text=f"{d.day:%A %d/%m/%Y}")
+        if d.has_z:
+            self.day_tips.config(text=f"Tips: {d.tips:,.2f}   (cash {d.cash_tip or 0:,.2f} + card {d.credit_tip or 0:,.2f})")
+        else:
+            self.day_tips.config(text="Tips: no Z report for this day")
+        for group in days.GROUPS:
+            shifts = d.of(group)
+            if not shifts:
+                continue
+            hourly = d.hourly(group, rates)
+            per = f"{hourly:,.2f}" if hourly is not None else "-"
+            head = t.insert("", "end", text=f"{days.LABELS[group]}  ({len(shifts)})", open=True, tags=("group",),
+                            values=("", "", f"{d.hours(group):g}", per, "", ""))
+            for s in shifts:
+                total = f"{s.hours * hourly:,.2f}" if hourly is not None and s.hours else ""
+                tag = "bad" if not s.hours else ("cut" if s.note else "")
+                iid = t.insert(head, "end", text=s.name, tags=(tag,), values=(
+                    f"{s.start_at:%H:%M}" if s.start_at else "",
+                    f"{s.end_at:%H:%M}" if s.end_at else "",
+                    f"{s.hours:g}", per, total, s.note))
+                self.day_rows[iid] = s
+
+    def change_group(self, event):
+        iid = self.day_table.identify_row(event.y)
+        shift = self.day_rows.get(iid)
+        if shift is None:
+            return
+        dlg = GroupDialog(self, shift)
+        self.wait_window(dlg)
+        if dlg.result is None:
+            return
+        if dlg.result == shift.auto_group:
+            self.day_settings.overrides.pop(shift.key, None)
+        else:
+            self.day_settings.overrides[shift.key] = dlg.result
+        self._save_day_settings()
+        self.fill_days(keep=shift.day.isoformat())
+
+    def edit_rates(self):
+        dlg = RatesDialog(self, self.day_settings.rates)
+        self.wait_window(dlg)
+        if dlg.result:
+            self.day_settings.rates.update(dlg.result)
+            self._save_day_settings()
+            sel = self.days_listbox.curselection()
+            self.fill_days(keep=self.day_list[sel[0]].day.isoformat() if sel else None)
+
+    def _save_day_settings(self):
+        try:
+            self.day_settings.save()
+        except OSError as e:
+            messagebox.showerror(TITLE, f"Could not save:\n{e}")
+
+
+def _center(dialog, parent):
+    dialog.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_reqheight()) // 3
+    dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    dialog.grab_set()
+
+
+class GroupDialog(tk.Toplevel):
+    """Moves one shift to another group."""
+
+    def __init__(self, parent, shift: days.Shift):
+        super().__init__(parent)
+        self.title("Shift group")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result: str | None = None
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both")
+        clocked = f"{shift.start:%d/%m %H:%M} - {shift.end:%H:%M}" if shift.end else f"{shift.start:%d/%m %H:%M}"
+        ttk.Label(f, text=shift.name, font=("Segoe UI", 11, "bold")).pack(anchor="e")
+        ttk.Label(f, text=f"Clocked {clocked}").pack(anchor="w", pady=(4, 8))
+        self.choice = tk.StringVar(value=shift.group)
+        for g in days.GROUPS:
+            label = days.LABELS[g] + ("  (by the clock)" if g == shift.auto_group else "")
+            ttk.Radiobutton(f, text=label, value=g, variable=self.choice).pack(anchor="w")
+        buttons = ttk.Frame(f)
+        buttons.pack(anchor="e", pady=(12, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", command=self.save).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self.save())
+        self.bind("<Escape>", lambda e: self.destroy())
+        _center(self, parent)
+
+    def save(self):
+        self.result = self.choice.get()
+        self.destroy()
+
+
+class RatesDialog(tk.Toplevel):
+    """The hourly rate of each group (the bar's is its base; tips are added)."""
+
+    def __init__(self, parent, rates: dict):
+        super().__init__(parent)
+        self.title("Hourly rates")
+        self.transient(parent)
+        self.resizable(False, False)
+        self.result: dict | None = None
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both")
+        self.vars = {}
+        for r, g in enumerate(days.GROUPS):
+            label = days.LABELS[g] + (" base (+ tips)" if g == "bar" else "")
+            ttk.Label(f, text=label + ":").grid(row=r, column=0, sticky="w", pady=3)
+            var = tk.StringVar(value=f"{rates[g]:g}")
+            ttk.Entry(f, textvariable=var, width=10).grid(row=r, column=1, sticky="w", padx=(8, 0))
+            self.vars[g] = var
+        buttons = ttk.Frame(f)
+        buttons.grid(row=len(days.GROUPS), column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", command=self.save).pack(side="right", padx=6)
+        self.bind("<Return>", lambda e: self.save())
+        self.bind("<Escape>", lambda e: self.destroy())
+        _center(self, parent)
+
+    def save(self):
+        result = {}
+        for g, var in self.vars.items():
+            value = splitter.to_number(var.get().strip())
+            if value is None or value < 0:
+                messagebox.showerror(TITLE, f"{days.LABELS[g]}: '{var.get()}' is not a number", parent=self)
+                return
+            result[g] = float(value)
+        self.result = result
+        self.destroy()
 
 
 class ExtraDialog(tk.Toplevel):
