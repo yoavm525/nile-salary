@@ -95,6 +95,7 @@ per hour is the one it logged; a bar worker whose logged hours differ from the
 clock, or who was logged with no clock times, is shown in red.
 
 Ladin workers are those in the לדין division and nile-manager's ignored staff
-marked Ladin. A clock-in before 05:00 belongs to the day before; clock-ins
-under 30 minutes are left out. Double-click a shift to move it to another
+marked Ladin. A clock-in before 05:00 belongs to the day before. Evening clock-ins under 30
+minutes are left out as mistakes; day shifts (Hummus, Hauling) count from 10
+minutes, since a hauling job can be short. Double-click a shift to move it to another
 group; **Rates...** changes the rates. Both are saved in `days.json`.

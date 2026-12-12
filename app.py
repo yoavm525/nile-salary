@@ -32,7 +32,7 @@ import ezshift
 import nile_manager
 import splitter
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 TITLE = "Nile Salary"
 
 

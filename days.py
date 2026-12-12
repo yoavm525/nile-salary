@@ -39,7 +39,8 @@ DAY_STARTS_AT = 5         # a clock-in before 05:00 belongs to the day before
 DAYTIME_BEFORE = 15       # a shift starting before 15:00 is a day shift: Hummus or Hauling
 EVENING_FROM = 17         # ...and so is one starting before 17:00 that ends inside the day hours
 END_SLACK = timedelta(minutes=30)
-MIN_SECONDS = 30 * 60     # shorter clock-ins are mistakes (nile-manager leaves them out too)
+MIN_SECONDS = 30 * 60     # shorter evening clock-ins are mistakes (nile-manager leaves them out too)
+DAY_MIN_SECONDS = 10 * 60 # a hauling or hummus job can be short; under 10 minutes is still a mistake
 
 FRIDAY, SATURDAY = 4, 5   # date.weekday()
 
@@ -191,16 +192,17 @@ def build(data: dict, ladin: LadinWorkers, overrides: dict | None = None) -> lis
         d = days.setdefault(day, Day(day))
         d.cash_tip, d.credit_tip, d.has_z = z.get("cash_tip"), z.get("credit_tip"), True
         for raw in z.get("shifts", []):
-            if raw.get("seconds", 0) < MIN_SECONDS and raw.get("end"):
-                continue
             start = datetime.fromisoformat(raw["start"])
             name = raw["source_name"]
             if (name, start) in seen:                  # the same shift in two reports
                 continue
-            seen.add((name, start))
             end = datetime.fromisoformat(raw["end"]) if raw.get("end") else None
             wd = work_day(start)
             auto = group_of(start, wd, name in ladin, end)
+            shortest = DAY_MIN_SECONDS if auto in ("hummus", "hauling") else MIN_SECONDS
+            if end is not None and raw.get("seconds", 0) < shortest:
+                continue
+            seen.add((name, start))
             s = Shift(name, start, end, wd, auto, auto, roster=raw.get("name"))
             s.group = overrides.get(s.key, auto)
             count(s)

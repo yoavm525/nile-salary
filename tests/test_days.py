@@ -123,3 +123,12 @@ def test_saved_hours_win_for_the_bar_and_differences_are_shown():
     assert by["Dana"].note == ""
     assert "nile-manager has 5 h" in by["Yael"].note
     assert not by["Noa"].clocked and by["Noa"].hours == 3.0 and "no clock times" in by["Noa"].note
+
+
+def test_a_short_hauling_job_counts_but_a_test_clock_in_does_not():
+    data = month(("2026-12-08", 0, 0, [
+        shift("אורי", "2026-12-08T16:19", "2026-12-08T16:35", 1003),     # 16 minutes of hauling
+        shift("יואב", "2026-12-08T16:54", "2026-12-08T16:57", 205),      # a test clock-in
+        shift("דנה", "2026-12-08T20:00", "2026-12-08T20:20", 1200)]))    # 20 minutes at the bar: a mistake
+    d = days.build(data, LADIN)[0]
+    assert [(s.name, s.group, s.hours) for s in d.shifts] == [("אורי", "hauling", 0.27)]
