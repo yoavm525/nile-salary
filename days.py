@@ -6,14 +6,21 @@ and the hourly wage.
 
 Which group a shift is in is decided by when it was worked, not only by who
 worked it:
-  - a shift that starts in the daytime (before DAYTIME_BEFORE) is Hummus on
-    Friday and Saturday and Hauling Sunday to Thursday;
+  - a day shift is Hummus on Friday and Saturday and Hauling Sunday to
+    Thursday. A day shift starts before DAYTIME_BEFORE, or starts before
+    EVENING_FROM and ends inside the Hummus / Hauling hours (a short
+    afternoon job is not a bar shift);
   - an evening shift is Ladin when the worker is a Ladin worker and it isn't
     Friday, otherwise it is the bar's.
 Each group's hours are cut to its window (Hummus 06:00-18:00, Hauling
 08:00-19:00, Ladin 17:00-03:00); the bar's are left as clocked. The bar's
 hourly wage is its base plus the day's tips divided by the bar's hours; the
 other groups get their set rate.
+
+When nile-manager has the day logged (its "saved" hours, which may have been
+fixed by hand), the bar's hourly wage is the one it logged, and a bar worker
+whose logged hours differ from the clock, or who was logged with no clock
+times at all, is pointed out.
 
 The clock times come from nile-manager (see nile_manager.py), which reads
 Beecomm's hours reports.
@@ -30,6 +37,8 @@ DEFAULT_RATES = {"bar": 50.0, "ladin": 60.0, "hummus": 70.0, "hauling": 60.0}
 
 DAY_STARTS_AT = 5         # a clock-in before 05:00 belongs to the day before
 DAYTIME_BEFORE = 15       # a shift starting before 15:00 is a day shift: Hummus or Hauling
+EVENING_FROM = 17         # ...and so is one starting before 17:00 that ends inside the day hours
+END_SLACK = timedelta(minutes=30)
 MIN_SECONDS = 30 * 60     # shorter clock-ins are mistakes (nile-manager leaves them out too)
 
 FRIDAY, SATURDAY = 4, 5   # date.weekday()
@@ -51,9 +60,13 @@ def window(group: str, day: date) -> tuple[datetime, datetime] | None:
     return None
 
 
-def group_of(start: datetime, day: date, is_ladin: bool) -> str:
-    if start.date() == day and start.hour < DAYTIME_BEFORE:
-        return "hummus" if day.weekday() in (FRIDAY, SATURDAY) else "hauling"
+def group_of(start: datetime, day: date, is_ladin: bool, end: datetime | None = None) -> str:
+    day_group = "hummus" if day.weekday() in (FRIDAY, SATURDAY) else "hauling"
+    if start.date() == day:
+        if start.hour < DAYTIME_BEFORE:
+            return day_group
+        if start.hour < EVENING_FROM and end is not None and end <= window(day_group, day)[1] + END_SLACK:
+            return day_group
     if is_ladin and day.weekday() != FRIDAY:
         return "ladin"
     return "bar"
@@ -91,7 +104,7 @@ class LadinWorkers:
 
 @dataclass
 class Shift:
-    name: str
+    name: str                        # as the hours report prints it
     start: datetime                  # as clocked
     end: datetime | None
     day: date
@@ -101,6 +114,8 @@ class Shift:
     end_at: datetime | None = None
     hours: float = 0.0
     note: str = ""
+    roster: str | None = None        # nile-manager's name for the worker, when it knows it
+    clocked: bool = True             # False: logged in nile-manager without clock times
 
     @property
     def key(self) -> str:
@@ -115,6 +130,7 @@ class Day:
     credit_tip: float | None = None
     shifts: list[Shift] = field(default_factory=list)
     has_z: bool = False
+    saved: dict = field(default_factory=dict)    # roster name -> (hours, hourly wage) logged in nile-manager
 
     @property
     def tips(self) -> float:
@@ -130,6 +146,8 @@ class Day:
         base = float(rates.get(group, DEFAULT_RATES[group]))
         if group != "bar":
             return base
+        if self.saved and base == DEFAULT_RATES["bar"]:      # what was paid, unless the base was changed here
+            return round(max(w for _, w in self.saved.values()), 2)
         hours = self.hours("bar")
         if not hours:
             return None
@@ -139,6 +157,9 @@ class Day:
 def count(shift: Shift) -> None:
     """Fills start_at, end_at, hours and note from the group's window."""
     shift.note = ""
+    if not shift.clocked:
+        shift.note = "logged in nile-manager with no clock times: type its hours in EZShift by hand"
+        return
     if shift.end is None:
         shift.start_at, shift.end_at, shift.hours = shift.start, None, 0.0
         shift.note = "no clock-out"
@@ -179,12 +200,36 @@ def build(data: dict, ladin: LadinWorkers, overrides: dict | None = None) -> lis
             seen.add((name, start))
             end = datetime.fromisoformat(raw["end"]) if raw.get("end") else None
             wd = work_day(start)
-            auto = group_of(start, wd, name in ladin)
-            s = Shift(name, start, end, wd, auto, auto)
+            auto = group_of(start, wd, name in ladin, end)
+            s = Shift(name, start, end, wd, auto, auto, roster=raw.get("name"))
             s.group = overrides.get(s.key, auto)
             count(s)
             days.setdefault(wd, Day(wd)).shifts.append(s)
+    for date_str, rows in data.get("saved", {}).items():
+        day = date.fromisoformat(date_str)
+        d = days.setdefault(day, Day(day))
+        d.saved = {r["name"]: (float(r["hours"]), float(r["hourly_wage"])) for r in rows}
+        compare_saved(d)
     return [days[k] for k in sorted(days)]
+
+
+def compare_saved(d: Day) -> None:
+    """Points out bar workers whose logged hours differ from the clock, and adds
+    the ones logged with no clock times."""
+    bar = d.of("bar")
+    for name, (hours, _) in d.saved.items():
+        mine = [s for s in bar if s.roster == name]
+        if not mine:
+            s = Shift(name, datetime(d.day.year, d.day.month, d.day.day, 23, 59), None, d.day, "bar", "bar",
+                      hours=round(hours, 2), roster=name, clocked=False)
+            count(s)
+            s.hours = round(hours, 2)
+            d.shifts.append(s)
+            continue
+        clock = sum(s.hours for s in mine)
+        if abs(clock - hours) > 0.05:
+            mine[0].note = (mine[0].note + "; " if mine[0].note else "") + \
+                f"nile-manager has {hours:g} h (fixed by hand?)"
 
 
 class Settings:

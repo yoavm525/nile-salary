@@ -84,10 +84,15 @@ For each day it shows the tips (cash + card) and every shift, in four groups:
 
 | Group | When | Hours counted | Per hour |
 |---|---|---|---|
-| Hummus | starts before 15:00, Fri/Sat | 06:00-18:00 | 70 |
-| Hauling | starts before 15:00, Sun-Thu | 08:00-19:00 | 60 |
+| Hummus | day shift, Fri/Sat | 06:00-18:00 | 70 |
+| Hauling | day shift, Sun-Thu | 08:00-19:00 | 60 |
 | Ladin | evening, Ladin worker, not Friday | 17:00-03:00 | 60 |
 | Uganda (bar) | every other shift | as clocked | 50 + the day's tips / bar hours |
+
+A day shift starts before 15:00, or before 17:00 and ends within the day
+hours (a short afternoon job). When nile-manager has the day logged, the bar's
+per hour is the one it logged; a bar worker whose logged hours differ from the
+clock, or who was logged with no clock times, is shown in red.
 
 Ladin workers are those in the לדין division and nile-manager's ignored staff
 marked Ladin. A clock-in before 05:00 belongs to the day before; clock-ins

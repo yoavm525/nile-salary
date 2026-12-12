@@ -102,3 +102,24 @@ def test_settings_remember_rates_and_changes(tmp_path):
     again = days.Settings(tmp_path / "days.json")
     assert again.rates["hummus"] == 72 and again.rates["bar"] == 50
     assert again.overrides == {"x|2026-12-07T20:00": "ladin"}
+
+
+def test_a_short_afternoon_job_is_a_day_shift():
+    assert days.group_of(days.datetime(2026, 12, 1, 16, 4), date(2026, 12, 1), False, days.datetime(2026, 12, 1, 16, 52)) == "hauling"
+    assert days.group_of(days.datetime(2026, 12, 5, 16, 0), date(2026, 12, 5), False, days.datetime(2026, 12, 5, 18, 10)) == "hummus"
+    assert days.group_of(days.datetime(2026, 12, 1, 16, 50), date(2026, 12, 1), False, days.datetime(2026, 12, 2, 3, 0)) == "bar"
+
+
+def test_saved_hours_win_for_the_bar_and_differences_are_shown():
+    data = month(("2026-12-07", 0, 200, [
+        {**shift("דנה", "2026-12-07T20:00", "2026-12-08T00:00"), "name": "Dana"},
+        {**shift("יעל", "2026-12-07T20:00", "2026-12-08T02:00"), "name": "Yael"}]))
+    data["saved"] = {"2026-12-07": [{"name": "Dana", "hours": 4.0, "hourly_wage": 70.0},
+                                    {"name": "Yael", "hours": 5.0, "hourly_wage": 70.0},
+                                    {"name": "Noa", "hours": 3.0, "hourly_wage": 70.0}]}
+    d = days.build(data, LADIN)[0]
+    assert d.hourly("bar", days.DEFAULT_RATES) == 70.0
+    by = {s.roster: s for s in d.of("bar")}
+    assert by["Dana"].note == ""
+    assert "nile-manager has 5 h" in by["Yael"].note
+    assert not by["Noa"].clocked and by["Noa"].hours == 3.0 and "no clock times" in by["Noa"].note

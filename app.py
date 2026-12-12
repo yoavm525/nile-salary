@@ -32,7 +32,7 @@ import ezshift
 import nile_manager
 import splitter
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 TITLE = "Nile Salary"
 
 
@@ -747,7 +747,8 @@ class App(tk.Tk):
         self.day_table.bind("<Double-1>", self.change_group)
         ttk.Label(tab, padding=(10, 4, 10, 8), foreground="#666", wraplength=1040, justify="left", text=(
             "Day shifts (before 15:00) are Hummus on Fri/Sat and Hauling Sun-Thu; evening shifts are Ladin for "
-            "Ladin workers (not Fri), otherwise the bar's. Yellow: hours cut to the group's window. "
+            "Ladin workers (not Fri), otherwise the bar's. Yellow: hours cut to the group's window. Red: check by hand. "
+            "The bar's per hour is the one nile-manager logged for the day, when it has. "
             "Double-click a worker to move the shift to another group.")).pack(fill="x")
         self.show_cached_month()
 
@@ -837,7 +838,7 @@ class App(tk.Tk):
                             values=("", "", f"{d.hours(group):g}", per, "", ""))
             for s in shifts:
                 total = f"{s.hours * hourly:,.2f}" if hourly is not None and s.hours else ""
-                tag = "bad" if not s.hours else ("cut" if s.note else "")
+                tag = "bad" if not s.hours or not s.clocked or "nile-manager has" in s.note else ("cut" if s.note else "")
                 iid = t.insert(head, "end", text=s.name, tags=(tag,), values=(
                     f"{s.start_at:%H:%M}" if s.start_at else "",
                     f"{s.end_at:%H:%M}" if s.end_at else "",
